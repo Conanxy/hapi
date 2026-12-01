@@ -230,8 +230,16 @@ export class SessionCache {
         return Array.from(this.sessions.values())
     }
 
-    getSessionsByNamespace(namespace: string): Session[] {
-        return this.getSessions().filter((session) => session.namespace === namespace)
+    getSessionsByNamespace(namespace: string, sessionIds?: string[]): Session[] {
+        if (sessionIds === undefined) {
+            return this.getSessions().filter((session) => session.namespace === namespace)
+        }
+        const sessions: Session[] = []
+        for (const id of new Set(sessionIds)) {
+            const session = this.getSessionByNamespace(id, namespace)
+            if (session) sessions.push(session)
+        }
+        return sessions
     }
 
     getSession(sessionId: string): Session | undefined {

@@ -1,6 +1,8 @@
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     env,
     io::ErrorKind,
     path::{Path, PathBuf},
@@ -23,6 +25,8 @@ struct RunnerFile {
     last_heartbeat: Option<String>,
     runner_log_path: Option<PathBuf>,
     started_with_api_url: Option<String>,
+    started_with_cli_api_token_hash: Option<String>,
+    started_with_extra_headers_hash: Option<String>,
     started_with_argv: Option<Vec<String>>,
 }
 
@@ -70,14 +74,43 @@ pub struct Settings {
     pub api_url: Option<String>,
     pub server_url: Option<String>,
     pub cli_api_token: Option<String>,
-    pub extra_headers: Option<std::collections::HashMap<String, String>>,
+    pub extra_headers: Option<BTreeMap<String, String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct LaunchProfile {
     home: PathBuf,
     hub_url: Option<String>,
+    token_hash: Option<String>,
+    headers_hash: Option<String>,
     workspace_roots: Vec<String>,
+}
+
+struct HubTarget {
+    url: Url,
+    fingerprints: Option<(Option<String>, Option<String>)>,
+}
+
+pub struct HubCredentials {
+    pub url: Url,
+    pub access_token: String,
+    pub headers: BTreeMap<String, String>,
+}
+
+impl HubTarget {
+    fn check(&self, token: &str, headers: &BTreeMap<String, String>) -> Result<(), String> {
+        if let Some((token_hash, headers_hash)) = &self.fingerprints {
+            match token_hash {
+                Some(expected) if expected == &fingerprint(token) => {}
+                Some(_) => return Err("HAPI 令牌与 Runner 使用的 Hub 配置不一致".into()),
+                None => return Err("无法验证 Runner 保存的 Hub 凭据，请配置 Hub 地址和令牌".into()),
+            }
+            if &header_fingerprint(headers)? != headers_hash {
+                return Err("HAPI 附加请求头与 Runner 使用的 Hub 配置不一致".into());
+            }
+        }
+        Ok(())
+    }
 }
 
 pub struct Runner {
@@ -153,6 +186,8 @@ impl Runner {
                 .as_deref()
                 .and_then(|value| validate_hub_url(value).ok())
                 .map(|url| url.to_string()),
+            token_hash: state.started_with_cli_api_token_hash.clone(),
+            headers_hash: state.started_with_extra_headers_hash.clone(),
             workspace_roots: workspace_roots(
                 state.started_with_argv.as_deref().unwrap_or_default(),
             )
@@ -178,26 +213,88 @@ impl Runner {
         *profile = Some(next);
     }
 
-    pub async fn hub_url(&self, settings: &Settings) -> Result<Url, String> {
-        let state = self.state_file().await.ok().flatten();
-        let saved = self
-            .profile
-            .lock()
-            .await
-            .as_ref()
-            .and_then(|profile| profile.hub_url.clone());
-        let address = state
-            .and_then(|state| state.started_with_api_url)
-            .or_else(|| {
-                env::var("HAPI_API_URL")
-                    .ok()
-                    .filter(|value| !value.is_empty())
-            })
+    async fn hub_target(&self, settings: &Settings) -> Result<HubTarget, String> {
+        let state = self.state_file().await?;
+        let configured = env::var("HAPI_API_URL")
+            .ok()
+            .filter(|value| !value.is_empty())
             .or_else(|| settings.api_url.clone())
-            .or_else(|| settings.server_url.clone())
-            .or(saved)
+            .or_else(|| settings.server_url.clone());
+        if let Some(state) = state {
+            if let Some(address) = state.started_with_api_url {
+                let url = validate_hub_url(&address)?;
+                let fingerprints = if state.started_with_cli_api_token_hash.is_some()
+                    || configured
+                        .as_deref()
+                        .and_then(|value| validate_hub_url(value).ok())
+                        .as_ref()
+                        != Some(&url)
+                {
+                    Some((
+                        state.started_with_cli_api_token_hash,
+                        state.started_with_extra_headers_hash,
+                    ))
+                } else {
+                    None
+                };
+                return Ok(HubTarget { url, fingerprints });
+            }
+        }
+        if let Some(address) = configured {
+            return Ok(HubTarget {
+                url: validate_hub_url(&address)?,
+                fingerprints: None,
+            });
+        }
+        let profile = self.profile.lock().await;
+        let saved = profile
+            .as_ref()
             .ok_or("未找到 Hub 地址，请先完成 HAPI 本机配置")?;
-        validate_hub_url(&address)
+        let address = saved
+            .hub_url
+            .as_deref()
+            .ok_or("未找到 Hub 地址，请先完成 HAPI 本机配置")?;
+        Ok(HubTarget {
+            url: validate_hub_url(address)?,
+            fingerprints: Some((saved.token_hash.clone(), saved.headers_hash.clone())),
+        })
+    }
+
+    pub async fn hub_url(&self) -> Result<Url, String> {
+        Ok(self.hub_target(&self.settings().await?).await?.url)
+    }
+
+    pub async fn hub_credentials(&self) -> Result<HubCredentials, String> {
+        let settings = self.settings().await?;
+        let target = self.hub_target(&settings).await?;
+        let configured_url = settings
+            .api_url
+            .as_deref()
+            .or(settings.server_url.as_deref());
+        let use_saved_credentials = target.fingerprints.is_some()
+            || configured_url
+                .is_none_or(|address| validate_hub_url(address).ok().as_ref() == Some(&target.url));
+        let access_token = env::var("CLI_API_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty())
+            .or_else(|| settings.cli_api_token.filter(|_| use_saved_credentials))
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty())
+            .ok_or("本机 HAPI 尚未登录，请先配置 HAPI 访问令牌")?;
+        let headers = if let Ok(json) = env::var("HAPI_EXTRA_HEADERS_JSON") {
+            serde_json::from_str(&json).map_err(|_| "HAPI 附加请求头格式无效")?
+        } else {
+            settings
+                .extra_headers
+                .filter(|_| use_saved_credentials)
+                .unwrap_or_default()
+        };
+        target.check(&access_token, &headers)?;
+        Ok(HubCredentials {
+            url: target.url,
+            access_token,
+            headers,
+        })
     }
 
     async fn post<T: serde::de::DeserializeOwned>(
@@ -341,10 +438,15 @@ impl Runner {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
         if start {
-            command.env(
-                "HAPI_API_URL",
-                self.hub_url(&self.settings().await?).await?.as_str(),
-            );
+            let credentials = self.hub_credentials().await?;
+            command
+                .env("HAPI_API_URL", credentials.url.as_str())
+                .env("CLI_API_TOKEN", credentials.access_token)
+                .env(
+                    "HAPI_EXTRA_HEADERS_JSON",
+                    serde_json::to_string(&credentials.headers)
+                        .map_err(|_| "无法读取 HAPI 附加请求头")?,
+                );
             if let Some(profile) = self.profile.lock().await.as_ref() {
                 command.args(&profile.workspace_roots);
             }
@@ -446,6 +548,26 @@ impl Runner {
         }
         Ok(String::from_utf8_lossy(&bytes).into_owned())
     }
+}
+
+fn fingerprint(value: &str) -> String {
+    let mut output = String::with_capacity(64);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for byte in Sha256::digest(value.as_bytes()) {
+        output.push(char::from(HEX[usize::from(byte >> 4)]));
+        output.push(char::from(HEX[usize::from(byte & 15)]));
+    }
+    output
+}
+
+fn header_fingerprint(headers: &BTreeMap<String, String>) -> Result<Option<String>, String> {
+    if headers.is_empty() {
+        return Ok(None);
+    }
+    // The CLI hashes Object.entries(headers) sorted by header name.
+    let entries: Vec<_> = headers.iter().collect();
+    let encoded = serde_json::to_string(&entries).map_err(|_| "无法校验 HAPI 附加请求头")?;
+    Ok(Some(fingerprint(&encoded)))
 }
 
 fn validate_hub_url(raw: &str) -> Result<Url, String> {
@@ -584,6 +706,31 @@ mod tests {
         );
     }
     #[test]
+    fn checks_the_runner_credential_fingerprints_before_using_its_address() {
+        assert_eq!(
+            fingerprint("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        let headers = BTreeMap::from([("Z".into(), "one".into()), ("A".into(), "two".into())]);
+        assert_eq!(
+            header_fingerprint(&headers).unwrap(),
+            Some(fingerprint(r#"[["A","two"],["Z","one"]]"#))
+        );
+        let mut target = HubTarget {
+            url: Url::parse("https://example.com").unwrap(),
+            fingerprints: Some((
+                Some(fingerprint("expected")),
+                header_fingerprint(&headers).unwrap(),
+            )),
+        };
+        assert!(target.check("expected", &headers).is_ok());
+        assert!(target.check("a different token", &headers).is_err());
+        assert!(target.check("expected", &BTreeMap::new()).is_err());
+        target.fingerprints = Some((None, None));
+        assert!(target.check("unverified", &BTreeMap::new()).is_err());
+    }
+
+    #[test]
     #[ignore = "requires an already-running local Runner"]
     fn lists_local_sessions_with_an_unreachable_hub() {
         use crate::hub::Hub;
@@ -605,7 +752,8 @@ mod tests {
             "httpPort": state.http_port,
             "startTime": state.start_time,
             "startedWithCliVersion": state.started_with_cli_version,
-            "startedWithApiUrl": "http://127.0.0.1:0"
+            "startedWithApiUrl": "http://127.0.0.1:0",
+            "startedWithCliApiTokenHash": fingerprint("local-test")
         });
         std::fs::write(dir.join("runner.state.json"), state.to_string()).unwrap();
         std::fs::write(dir.join("settings.json"), r#"{"cliApiToken":"local-test"}"#).unwrap();
@@ -614,9 +762,9 @@ mod tests {
         tauri::async_runtime::block_on(async {
             let hub = Hub::new().unwrap();
             let (local, remote) =
-                futures_util::future::join(runner.snapshot(), hub.sessions(&runner)).await;
+                futures_util::future::join(runner.snapshot(), hub.sessions(&runner, &[])).await;
             assert_eq!(local.status, "running", "{:?}", local.detail);
-            assert!(remote.is_err());
+            assert!(matches!(remote, Err(ref reason) if reason.contains("连接 Hub")));
         });
     }
 }

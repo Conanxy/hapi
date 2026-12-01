@@ -226,6 +226,14 @@ export function createSessionsRoutes(
         }
 
         const namespace = c.get('namespace')
+        const requestedIds = c.req.queries('sessionId')
+        if (requestedIds && (requestedIds.length > 80 || requestedIds.some(id => id.length > 128))) {
+            return c.json({ error: 'Invalid sessionId filter' }, 400)
+        }
+        const sessionIds = requestedIds?.map(id => id.trim()).filter(Boolean)
+        if (sessionIds?.length === 0) {
+            return c.json({ sessions: [], serverTime: Date.now() })
+        }
         const limitRaw = c.req.query('limit')
         const parsedLimit = limitRaw === undefined ? null : Number(limitRaw)
         const limit = parsedLimit !== null && Number.isFinite(parsedLimit)
@@ -235,7 +243,7 @@ export function createSessionsRoutes(
         // Peer discovery lists live sessions only, filtered before limit truncation.
         const activeOnly = c.req.query('active') === 'true'
 
-        let sessionRecords = engine.getSessionsByNamespace(namespace)
+        let sessionRecords = engine.getSessionsByNamespace(namespace, sessionIds)
             .filter((session) => !activeOnly || session.active)
             .sort((a, b) => {
                 // Peer discovery wants newest activity first before limit truncation.
@@ -247,17 +255,20 @@ export function createSessionsRoutes(
         if (limit !== null) {
             sessionRecords = sessionRecords.slice(0, limit)
         }
-        const scheduledCounts = engine.getFutureScheduledMessageCounts(sessionRecords.map((session) => session.id))
-        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(sessionRecords.map((session) => session.id))
+        if (sessionRecords.length === 0) {
+            return c.json({ sessions: [], serverTime: Date.now() })
+        }
+        const ids = sessionRecords.map((session) => session.id)
+        const scheduledCounts = engine.getFutureScheduledMessageCounts(ids)
+        const nextScheduledAt = engine.getNextScheduledAtBySessionIds(ids)
         // Watermark BEFORE reading jobs. If a mutation lands between read and
         // allocate, SSE gets version V with the new value while this response
         // would return the older value labeled V+1 — useSSE then rejects the
         // real patch as stale. Allocate first so concurrent emits always win.
-        const sessionIds = sessionRecords.map((session) => session.id)
         const attachedJobVersions = new Map(
-            sessionIds.map((id) => [id, engine.allocateAttachedJobVersion(id)])
+            ids.map((id) => [id, engine.allocateAttachedJobVersion(id)])
         )
-        const attachedJobs = engine.getPrimaryAttachedJobsBySessionIds(sessionIds)
+        const attachedJobs = engine.getPrimaryAttachedJobsBySessionIds(ids)
         const sessions = sessionRecords.map((session) => {
             const summary = toSessionSummary(session, {
                 attachedJob: attachedJobs.get(session.id) ?? null,

@@ -2,9 +2,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-    type Feed, type LocalSession, type Session, errorText, messagesPage, useHub, useLog, useRunner, watchHub,
+    type MessageEvent, type LocalSession, type Session, errorText, messagesPage, useHub, useLog, useRunner, watchHub,
 } from './connection'
-import { type Conversation, applyFeed, compareMessages, syncPage } from './conversation'
+import { type Conversation, applyFeedBatch, compareMessages, syncPage } from './conversation'
 import './styles.css'
 
 const time = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
@@ -73,7 +73,6 @@ function App() {
     const visible = useVisible()
     const [revision, setRevision] = useState(0)
     const runner = useRunner(visible, revision)
-    const hub = useHub(visible, revision)
     const [mode, setMode] = useState<'conversation' | 'logs'>('conversation')
     const [selection, setSelection] = useState<string | null>(null)
     const [confirmation, setConfirmation] = useState<Action | null>(null)
@@ -81,6 +80,7 @@ function App() {
     const [notice, setNotice] = useState<{ text: string; error?: boolean } | null>(null)
 
     const rows = runner.data?.sessions ?? []
+    const hub = useHub(visible && runner.data !== null, revision, rows)
     const summaries = useMemo(() => new Map(hub.data?.map(item => [item.id, item])), [hub.data])
     const selected = rows.find(row => row.happySessionId === selection) ?? rows[0]
     const selectedSummary = selected ? summaries.get(selected.happySessionId) : undefined
@@ -204,17 +204,21 @@ function ConversationPane({
     const preserveScroll = useRef<number | null>(null)
     const pending = useRef(false)
     const pendingMore = useRef(false)
-    const buffered = useRef<Feed[]>([])
     const trigger = useRef<((before?: [number, number, number]) => void) | null>(null)
     const lastRevision = useRef(revision)
 
     useEffect(() => {
         if (!visible) return
         let disposed = false
-        let resync = false
-        let watchdog: number | undefined
         let requestInFlight = false
-        buffered.current = []
+        let resync = false
+        let generation = 0
+        let ready = false
+        let refreshTimer: number | undefined
+        let fallback: number | undefined
+        let retryDelay = 1000
+        let frame: number | undefined
+        let buffered: MessageEvent[] = []
         pending.current = false
 
         async function load(before?: [number, number, number]) {
@@ -222,36 +226,40 @@ function ConversationPane({
                 if (!before) resync = true
                 return
             }
+            window.clearTimeout(fallback)
+            window.clearTimeout(refreshTimer)
+            refreshTimer = undefined
+            const requestGeneration = generation
             requestInFlight = true
             pending.current = true
             const keep = scroller.current?.scrollHeight
             setState(previous => ({ ...previous, loading: true }))
             try {
                 const page = await messagesPage(row.happySessionId, before)
-                if (disposed) return
+                if (disposed || requestGeneration !== generation) return
                 if (before && !page.page.reset && keep && scroller.current) {
                     preserveScroll.current = keep
                     follow.current = false
                 }
-                const events = buffered.current
-                buffered.current = []
+                const events = buffered
+                buffered = []
+                ready = true
+                retryDelay = 1000
                 setState(previous => ({
                     ...previous,
-                    data: events.reduce(applyFeed, syncPage(previous.data, page, !!before)),
+                    data: applyFeedBatch(syncPage(previous.data, page, !!before), events),
                     updatedAt: Date.now(),
                     error: null,
                     loading: false,
                 }))
             } catch (error) {
-                if (!disposed) {
-                    const events = buffered.current
-                    buffered.current = []
-                    setState(previous => ({
-                        ...previous,
-                        data: previous.data ? events.reduce(applyFeed, previous.data) : null,
-                        error: errorText(error),
-                        loading: false,
-                    }))
+                if (!disposed && requestGeneration === generation) {
+                    flushEvents()
+                    setState(previous => ({ ...previous, error: errorText(error), loading: false }))
+                    if (!ready && !resync) {
+                        scheduleSync(retryDelay)
+                        retryDelay = Math.min(retryDelay * 2, 25000)
+                    }
                 }
             } finally {
                 if (!disposed) {
@@ -266,39 +274,68 @@ function ConversationPane({
             }
         }
 
-        function scheduleSync() {
-            if (watchdog !== undefined) return
-            watchdog = window.setTimeout(() => {
-                watchdog = undefined
+        function scheduleSync(delay = 400) {
+            if (refreshTimer !== undefined) return
+            refreshTimer = window.setTimeout(() => {
+                refreshTimer = undefined
                 void load()
-            }, 400)
+            }, delay)
         }
 
+        function flushEvents() {
+            frame = undefined
+            if (!ready || buffered.length === 0) return
+            const events = buffered
+            buffered = []
+            setState(previous => {
+                if (!previous.data) return previous
+                const data = applyFeedBatch(previous.data, events)
+                return data === previous.data ? previous : { ...previous, data, updatedAt: Date.now() }
+            })
+        }
+
+        function invalidate() {
+            ready = false
+            generation += 1
+            buffered = []
+            // A response started before the invalidation could resurrect retired rows.
+            if (requestInFlight) resync = true
+            else scheduleSync()
+        }
+
+        // If the stream is unavailable, REST can still show the current page.
+        fallback = window.setTimeout(() => void load(), 1200)
         trigger.current = before => void load(before)
         const unwatch = watchHub(row.happySessionId, event => {
             if (disposed) return
             if (event.type === 'connected') {
-                setState(previous => ({ ...previous, connection: 'live', error: null }))
-                scheduleSync()
+                window.clearTimeout(fallback)
+                setState(previous => ({ ...previous, connection: 'live' }))
+                if (!event.resumed || !ready) void load()
             } else if (event.type === 'disconnected') {
                 setState(previous => ({ ...previous, connection: 'offline', error: event.detail }))
-            } else if (event.type === 'invalidate') {
-                scheduleSync()
-            } else if (pending.current) {
-                if (buffered.current.length < 500) buffered.current.push(event)
-                else resync = true
+            } else if (event.type === 'reset') {
+                invalidate()
+                setState({ data: null, updatedAt: null, error: null, connection: 'connecting', loading: false })
+            } else if (event.type === 'invalidate' || buffered.length >= 500) {
+                invalidate()
             } else {
-                setState(previous => previous.data
-                    ? { ...previous, data: applyFeed(previous.data, event), updatedAt: Date.now() }
-                    : previous)
+                buffered.push(event)
+                if (ready && !requestInFlight && frame === undefined) {
+                    frame = window.requestAnimationFrame(() => {
+                        frame = undefined
+                        if (!requestInFlight) flushEvents()
+                    })
+                }
             }
         })
-        void load()
         return () => {
             disposed = true
             trigger.current = null
             pendingMore.current = false
-            window.clearTimeout(watchdog)
+            window.clearTimeout(fallback)
+            window.clearTimeout(refreshTimer)
+            if (frame !== undefined) window.cancelAnimationFrame(frame)
             unwatch()
         }
     }, [row.happySessionId, visible])

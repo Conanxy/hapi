@@ -1,4 +1,4 @@
-import type { Feed, Message, Page } from './connection'
+import type { Message, MessageEvent, Page } from './connection'
 
 const MAX_MESSAGES = 400
 
@@ -16,7 +16,10 @@ export function syncPage(previous: Conversation | null, page: Page, prepend = fa
             if (prepend || (first && compareMessages(message, first) < 0)) rows.set(id, message)
         }
     }
-    for (const message of page.messages) rows.set(message.id, message)
+    for (const message of page.messages) {
+        const prior = compatible ? previous.rows.get(message.id) : undefined
+        mergeMessage(rows, prioritizeMessage(prior, message))
+    }
     return {
         rows: boundRows(rows),
         page: keepLoaded && !prepend ? previous.page : page.page,
@@ -24,41 +27,67 @@ export function syncPage(previous: Conversation | null, page: Page, prepend = fa
     }
 }
 
-export function applyFeed(conversation: Conversation, event: Feed): Conversation {
-    const rows = new Map(conversation.rows)
-    switch (event.type) {
-        case 'message': {
-            const prior = rows.get(event.message.id)
-            const invokedAt = prior?.invokedAt ?? event.message.invokedAt
-            rows.set(event.message.id, { ...event.message, invokedAt })
-            break
+function prioritizeMessage(previous: Message | undefined, incoming: Message) {
+    if (!previous) return incoming
+    const row = (previous.contentRevision ?? 0) > (incoming.contentRevision ?? 0) ? previous : incoming
+    const invokedAt = previous.invokedAt ?? incoming.invokedAt
+    return row.invokedAt === invokedAt ? row : { ...row, invokedAt }
+}
+
+function mergeMessage(rows: Map<string, Message>, incoming: Message): boolean {
+    const previous = rows.get(incoming.id)
+    const message = prioritizeMessage(previous, incoming)
+    const streamId = message.preview?.streamId
+    if (streamId) {
+        const retired: string[] = []
+        for (const [id, row] of rows) {
+            if (id === message.id || row.preview?.streamId !== streamId) continue
+            const order = (row.seq ?? row.createdAt) - (message.seq ?? message.createdAt)
+            // A settled message survives delayed snapshots. A delayed snapshot
+            // also cannot roll a still-streaming segment back to an earlier prefix.
+            if (message.preview?.live && (!row.preview.live || order > 0)) return false
+            if (row.preview.live && (!message.preview?.live || order <= 0)) retired.push(id)
         }
-        case 'consumed': {
-            const consumed = new Set(event.localIds)
-            let changed = false
-            for (const [id, message] of rows) {
-                if (message.invokedAt === null && message.localId && consumed.has(message.localId)) {
-                    rows.set(id, { ...message, invokedAt: event.invokedAt })
-                    changed = true
-                }
-            }
-            if (!changed) return conversation
-            break
-        }
-        case 'cancelled':
-            if (!rows.delete(event.messageId)) return conversation
-            break
-        default:
-            return conversation
+        for (const id of retired) rows.delete(id)
+        if (retired.length === 0 && previous === message) return false
+    } else if (previous === message) {
+        return false
     }
-    return { ...conversation, rows: boundRows(rows) }
+    rows.set(message.id, message)
+    return true
+}
+
+export function applyFeedBatch(conversation: Conversation, events: MessageEvent[]): Conversation {
+    if (events.length === 0) return conversation
+    const rows = new Map(conversation.rows)
+    let changed = false
+    for (const event of events) {
+        switch (event.type) {
+            case 'message':
+                changed = mergeMessage(rows, event.message) || changed
+                break
+            case 'consumed': {
+                const consumed = new Set(event.localIds)
+                for (const [id, message] of rows) {
+                    if (message.invokedAt === null && message.localId && consumed.has(message.localId)) {
+                        rows.set(id, { ...message, invokedAt: event.invokedAt })
+                        changed = true
+                    }
+                }
+                break
+            }
+            case 'cancelled':
+                changed = rows.delete(event.messageId) || changed
+                break
+        }
+    }
+    return changed ? { ...conversation, rows: boundRows(rows) } : conversation
 }
 
 function boundRows(rows: Map<string, Message>) {
     if (rows.size <= MAX_MESSAGES) return rows
     const sorted = [...rows.values()].sort(compareMessages)
-    const kept = sorted.slice(-MAX_MESSAGES)
-    return new Map(kept.map(message => [message.id, message]))
+    return new Map(sorted.slice(-MAX_MESSAGES).map(message => [message.id, message]))
 }
 
 export function compareMessages(a: Message, b: Message) {

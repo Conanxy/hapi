@@ -39,3 +39,37 @@ it('shares monotonic read state over REST and namespace-scoped SSE without touch
         expect(store.sessions.getSession(session.id)?.updatedAt).toBe(at)
     } finally { engine.stop(); store.close() }
 })
+
+it('limits session summaries to bounded IDs in the authenticated namespace', async () => {
+    const store = new Store(':memory:')
+    const engine = new SyncEngine(store, {} as never, new RpcRegistry(), { broadcast() {} } as never)
+    try {
+        const meta = { path: '/tmp', host: 'mac' }
+        const accepted = engine.getOrCreateSession('first', meta, null, 'alice')
+        const unrequested = engine.getOrCreateSession('second', meta, null, 'alice')
+        const foreign = engine.getOrCreateSession('third', meta, null, 'bob')
+        const app = new Hono<WebAppEnv>()
+        app.use('*', async (c, next) => {
+            c.set('namespace', 'alice')
+            await next()
+        })
+        app.route('/api', createSessionsRoutes(() => engine))
+        const results = async (query: string) => {
+            const response = await app.request(`/api/sessions${query}`)
+            expect(response.status).toBe(200)
+            const body = await response.json() as { sessions: Array<{ id: string }> }
+            return body.sessions.map(session => session.id)
+        }
+        expect(await results(`?limit=1&sessionId=${foreign.id}&sessionId=${accepted.id}&sessionId=${accepted.id}&sessionId=missing`))
+            .toEqual([accepted.id])
+        expect(await results('?sessionId=')).toEqual([])
+        expect(await results(`?sessionId=${foreign.id}`)).toEqual([])
+        expect((await results('')).sort()).toEqual([accepted.id, unrequested.id].sort())
+        const excess = new URLSearchParams()
+        for (let index = 0; index < 81; index += 1) excess.append('sessionId', accepted.id)
+        expect((await app.request(`/api/sessions?${excess}`)).status).toBe(400)
+    } finally {
+        engine.stop()
+        store.close()
+    }
+})

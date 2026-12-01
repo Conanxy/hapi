@@ -25,9 +25,10 @@ The panel reads the existing HAPI home (`~/.hapi` by default, or `HAPI_HOME`).
 It discovers the local Runner through `runner.state.json` and uses the control
 server on loopback. For Hub authentication it uses the HAPI access token from
 `CLI_API_TOKEN` or the existing HAPI settings. The Hub address comes from the
-running Runner, then `HAPI_API_URL` or the existing settings. Hub credentials
-stay in the Rust process. Conversation previews and their last sync time are
-kept in memory.
+running Runner, then `HAPI_API_URL` or the existing settings. The panel
+verifies Runner credential fingerprints before authenticating to an address
+inferred from Runner state. Hub credentials stay in the Rust process.
+Conversation previews and their last sync time are kept in memory.
 
 For start and stop the panel runs the installed `hapi` CLI. It uses the HAPI
 installation on PATH or in a standard location, including nvm. Set
@@ -36,6 +37,11 @@ When the panel has seen a running Runner, it retains that process's Hub
 address and workspace-root options for a subsequent start in macOS application
 settings. A supervisor with automatic restart can bring the Runner back
 after a stop. Observe the actual state shown by the panel.
+
+The panel requests summaries for the session IDs reported by Runner. Hub
+builds that support the session ID filter return only those summaries. A
+brief stream disconnect is repaired with the Hub's event cursor when the
+Hub still holds the missed events.
 
 Hub errors affect chat sync separately from local controls. Some agents
 need Hub coordination to finish a stop, and the panel shows the Runner's

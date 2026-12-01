@@ -1,5 +1,5 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 export type LocalSession = { happySessionId: string; pid: number; startedBy: string }
 export type RunnerSnapshot = {
@@ -33,22 +33,30 @@ export type Message = {
     invokedAt: number | null
     scheduledAt: number | null
     seq: number | null
-    preview: { author: string; text: string; tone: 'user' | 'agent' | 'tool' } | null
+    contentRevision: number | null
+    preview: {
+        author: string
+        text: string
+        tone: 'user' | 'agent' | 'tool'
+        streamId: string | null
+        live: boolean
+    } | null
 }
 export type Page = {
     messages: Message[]
     page: { hasMore: boolean; nextBeforeAt: number | null; nextBeforeSeq: number | null; epoch: number; reset: boolean }
 }
-export type Feed =
-    | { type: 'connected' }
-    | { type: 'disconnected'; detail: string }
+export type MessageEvent =
     | { type: 'message'; message: Message }
     | { type: 'consumed'; localIds: string[]; invokedAt: number }
     | { type: 'cancelled'; messageId: string }
+export type Feed = MessageEvent
+    | { type: 'connected'; resumed: boolean }
+    | { type: 'disconnected'; detail: string }
     | { type: 'invalidate' }
+    | { type: 'reset' }
 
 export const listRunner = () => invoke<RunnerSnapshot>('runner_snapshot')
-const listHub = async () => (await invoke<{ sessions: Session[] }>('hub_sessions')).sessions
 export const tailLog = () => invoke<string>('runner_log')
 export const messagesPage = (sessionId: string, before?: [number, number, number]) =>
     invoke<Page>('hub_messages', { sessionId, before: before ?? null })
@@ -73,20 +81,22 @@ export type Query<T> = { data: T | null; error: string | null; updatedAt: number
 
 function usePoll<T>(load: () => Promise<T>, interval: number, enabled: boolean, revision: number): Query<T> {
     const [state, setState] = useState<Query<T>>({ data: null, error: null, updatedAt: null })
-    const pending = useRef<Promise<T> | null>(null)
+    const pending = useRef<{ load: () => Promise<T>; task: Promise<T> } | null>(null)
     useEffect(() => {
         if (!enabled) return
         let stopped = false
         let timer: number
         async function refresh() {
-            const task = pending.current ??= load()
+            const request = pending.current?.load === load
+                ? pending.current
+                : (pending.current = { load, task: load() })
             try {
-                const data = await task
+                const data = await request.task
                 if (!stopped) setState({ data, error: null, updatedAt: Date.now() })
             } catch (error) {
                 if (!stopped) setState(previous => ({ ...previous, error: errorText(error) }))
             } finally {
-                if (pending.current === task) pending.current = null
+                if (pending.current === request) pending.current = null
                 if (!stopped) timer = window.setTimeout(refresh, interval)
             }
         }
@@ -97,5 +107,12 @@ function usePoll<T>(load: () => Promise<T>, interval: number, enabled: boolean, 
 }
 
 export const useRunner = (visible: boolean, revision: number) => usePoll(listRunner, 5_000, visible, revision)
-export const useHub = (visible: boolean, revision: number) => usePoll(listHub, 25_000, visible, revision)
+export function useHub(visible: boolean, revision: number, sessions: LocalSession[]) {
+    const selection = [...new Set(sessions.map(row => row.happySessionId))].sort().join('\u001f')
+    const load = useCallback(async () => {
+        const sessionIds = selection ? selection.split('\u001f') : []
+        return (await invoke<{ sessions: Session[] }>('hub_sessions', { sessionIds })).sessions
+    }, [selection])
+    return usePoll(load, 25_000, visible, revision)
+}
 export const useLog = (visible: boolean, revision: number) => usePoll(tailLog, 3_000, visible, revision)

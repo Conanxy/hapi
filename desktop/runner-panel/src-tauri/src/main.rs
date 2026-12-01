@@ -41,8 +41,11 @@ async fn runner_log(state: State<'_, Arc<Panel>>) -> Result<String, String> {
 }
 
 #[tauri::command]
-async fn hub_sessions(state: State<'_, Arc<Panel>>) -> Result<Sessions, String> {
-    state.hub.sessions(&state.runner).await
+async fn hub_sessions(
+    state: State<'_, Arc<Panel>>,
+    session_ids: Vec<String>,
+) -> Result<Sessions, String> {
+    state.hub.sessions(&state.runner, &session_ids).await
 }
 
 #[tauri::command]

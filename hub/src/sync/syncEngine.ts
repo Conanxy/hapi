@@ -543,8 +543,8 @@ export class SyncEngine {
         }
     }
 
-    getSessionsByNamespace(namespace: string): Session[] {
-        return this.sessionCache.getSessionsByNamespace(namespace)
+    getSessionsByNamespace(namespace: string, sessionIds?: string[]): Session[] {
+        return this.sessionCache.getSessionsByNamespace(namespace, sessionIds)
     }
 
     searchSessionContent(

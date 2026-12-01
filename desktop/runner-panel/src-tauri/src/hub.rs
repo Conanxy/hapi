@@ -4,7 +4,7 @@ use futures_util::StreamExt;
 use reqwest::{header::HeaderMap, Client, RequestBuilder, Response, StatusCode, Url};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use std::{env, time::Duration};
+use std::time::Duration;
 use tauri::ipc::Channel;
 use tokio::sync::Mutex;
 
@@ -62,6 +62,7 @@ pub struct Message {
     id: String,
     local_id: Option<String>,
     seq: Option<u64>,
+    content_revision: Option<u64>,
     #[serde(rename(deserialize = "content"), deserialize_with = "read_preview")]
     preview: Option<Preview>,
     created_at: u64,
@@ -70,10 +71,13 @@ pub struct Message {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct Preview {
     author: &'static str,
     text: String,
     tone: &'static str,
+    stream_id: Option<String>,
+    live: bool,
 }
 
 fn make_preview(author: &'static str, tone: &'static str, text: &str) -> Preview {
@@ -87,6 +91,8 @@ fn make_preview(author: &'static str, tone: &'static str, text: &str) -> Preview
         author,
         tone,
         text: text_preview,
+        stream_id: None,
+        live: false,
     }
 }
 
@@ -106,6 +112,14 @@ fn message_preview(value: &Value) -> Option<Preview> {
         }
         return Some(make_preview("消息", "agent", text));
     }
+    let value = if value.get("role").is_some() {
+        value
+    } else {
+        ["/message", "/data/message", "/payload/message"]
+            .into_iter()
+            .filter_map(|path| value.pointer(path))
+            .find(|message| message.get("role").is_some() && message.get("content").is_some())?
+    };
     let content = value.get("content")?;
     if value.get("role").and_then(Value::as_str) == Some("user") {
         return content
@@ -132,7 +146,22 @@ fn message_preview(value: &Value) -> Option<Preview> {
         .filter_map(|key| data.get(key).and_then(Value::as_str))
         .find(|text| !text.trim().is_empty())
     {
-        return Some(make_preview(author, "agent", text));
+        let mut preview = make_preview(author, "agent", text);
+        // Match the Hub's text-stream identity, independent of its message row ID.
+        if value.get("role").and_then(Value::as_str) == Some("agent")
+            && content.get("type").and_then(Value::as_str) == Some("codex")
+            && !child
+            && kind == Some("message")
+        {
+            preview.stream_id = data
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_owned);
+            preview.live = preview.stream_id.is_some()
+                && data.get("live").and_then(Value::as_bool) == Some(true);
+        }
+        return Some(preview);
     }
     if let Some(blocks) = data
         .pointer("/message/content")
@@ -187,7 +216,10 @@ pub struct Messages {
     rename_all_fields = "camelCase"
 )]
 pub enum Feed {
-    Connected,
+    Connected {
+        resumed: bool,
+    },
+    Reset,
     Disconnected {
         detail: String,
     },
@@ -202,6 +234,40 @@ pub enum Feed {
         message_id: String,
     },
     Invalidate,
+}
+
+#[derive(Deserialize)]
+struct Handshake {
+    status: String,
+    resume: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum HubEvent {
+    ConnectionChanged {
+        data: Handshake,
+    },
+    MessageReceived {
+        message: Message,
+    },
+    MessagesConsumed {
+        local_ids: Vec<String>,
+        invoked_at: u64,
+    },
+    MessageCancelled {
+        message_id: String,
+    },
+    SessionRemoved,
+    MessagesInvalidated,
+    MessagesRequeued,
+    ScheduledMatured,
+    #[serde(other)]
+    Other,
 }
 
 pub struct Hub {
@@ -221,25 +287,13 @@ impl Hub {
     }
 
     pub async fn base_url(runner: &Runner) -> Result<Url, String> {
-        runner.hub_url(&runner.settings().await?).await
+        runner.hub_url().await
     }
 
     async fn profile(runner: &Runner) -> Result<Profile, String> {
-        let settings = runner.settings().await?;
-        let url = runner.hub_url(&settings).await?;
-        let access_token = env::var("CLI_API_TOKEN")
-            .ok()
-            .filter(|token| !token.trim().is_empty())
-            .or(settings.cli_api_token)
-            .filter(|token| !token.trim().is_empty())
-            .ok_or("本机 HAPI 尚未登录，请先配置 HAPI 访问令牌")?;
+        let credentials = runner.hub_credentials().await?;
         let mut headers = HeaderMap::new();
-        let configured = if let Ok(json) = env::var("HAPI_EXTRA_HEADERS_JSON") {
-            serde_json::from_str(&json).map_err(|_| "HAPI 附加请求头格式无效")?
-        } else {
-            settings.extra_headers.unwrap_or_default()
-        };
-        for (name, value) in configured {
+        for (name, value) in credentials.headers {
             let name = reqwest::header::HeaderName::try_from(name)
                 .map_err(|_| "HAPI 附加请求头名称无效")?;
             if matches!(
@@ -260,8 +314,8 @@ impl Hub {
             headers.insert(name, value);
         }
         Ok(Profile {
-            url,
-            access_token,
+            url: credentials.url,
+            access_token: credentials.access_token,
             headers,
         })
     }
@@ -289,13 +343,12 @@ impl Hub {
 
     async fn request(
         &self,
-        runner: &Runner,
-        make: impl Fn(&Profile) -> Result<RequestBuilder, String>,
+        profile: &Profile,
+        make: impl Fn() -> Result<RequestBuilder, String>,
     ) -> Result<Response, String> {
-        let profile = Self::profile(runner).await?;
-        let token = self.jwt(&profile, None).await?;
+        let token = self.jwt(profile, None).await?;
         let request = |token: &str| -> Result<_, String> {
-            Ok(make(&profile)?
+            Ok(make()?
                 .headers(profile.headers.clone())
                 .bearer_auth(token)
                 .send())
@@ -307,24 +360,52 @@ impl Hub {
         if response.status() != StatusCode::UNAUTHORIZED {
             return Ok(response);
         }
-        let token = self.jwt(&profile, Some(&token)).await?;
+        let token = self.jwt(profile, Some(&token)).await?;
         tokio::time::timeout(Duration::from_secs(8), request(&token)?)
             .await
             .map_err(|_| "连接 Hub 超时".to_string())?
             .map_err(network_error)
     }
 
-    pub async fn sessions(&self, runner: &Runner) -> Result<Sessions, String> {
-        let response = self
-            .request(runner, |profile| {
-                Ok(self
-                    .client
-                    .get(endpoint(&profile.url, &["api", "sessions"])?)
-                    .query(&[("active", "true"), ("limit", "500")])
-                    .timeout(Duration::from_secs(7)))
-            })
-            .await?;
-        read_json(response).await
+    pub async fn sessions(
+        &self,
+        runner: &Runner,
+        session_ids: &[String],
+    ) -> Result<Sessions, String> {
+        let profile = Self::profile(runner).await?;
+        let batches: Vec<_> = if session_ids.is_empty() {
+            vec![session_ids]
+        } else {
+            session_ids.chunks(80).collect()
+        };
+        let mut sessions = Vec::new();
+        for batch in batches {
+            let response = self
+                .request(&profile, || {
+                    let mut url = endpoint(&profile.url, &["api", "sessions"])?;
+                    let mut query = url.query_pairs_mut();
+                    if batch.is_empty() {
+                        query.append_pair("sessionId", "").append_pair("limit", "1");
+                    } else {
+                        query
+                            .append_pair("active", "true")
+                            .append_pair("limit", "500")
+                            .extend_pairs(batch.iter().map(|id| ("sessionId", id)));
+                    }
+                    drop(query);
+                    Ok(self.client.get(url).timeout(Duration::from_secs(7)))
+                })
+                .await?;
+            let response: Sessions = read_json(response).await?;
+            // The desktop panel always displays only Runner's local IDs.
+            sessions.extend(
+                response
+                    .sessions
+                    .into_iter()
+                    .filter(|row| batch.contains(&row.id)),
+            );
+        }
+        Ok(Sessions { sessions })
     }
 
     pub async fn messages(
@@ -333,8 +414,9 @@ impl Hub {
         session_id: &str,
         before: Option<(u64, u64, u64)>,
     ) -> Result<Messages, String> {
+        let profile = Self::profile(runner).await?;
         let response = self
-            .request(runner, |profile| {
+            .request(&profile, || {
                 let mut url = endpoint(&profile.url, &["api", "sessions", session_id, "messages"])?;
                 url.query_pairs_mut().append_pair("limit", "50");
                 if let Some((at, seq, epoch)) = before {
@@ -351,10 +433,26 @@ impl Hub {
 
     pub async fn subscribe(&self, runner: &Runner, session_id: &str, feed: Channel<Feed>) {
         let mut delay = 1;
+        let mut cursor = String::new();
+        let mut last_profile = None;
         loop {
-            let result = self
-                .stream_once(runner, session_id, &feed, &mut delay)
-                .await;
+            let result = match Self::profile(runner).await {
+                Ok(profile) => {
+                    if last_profile
+                        .as_ref()
+                        .is_some_and(|previous| previous != &profile)
+                    {
+                        cursor.clear();
+                        if feed.send(Feed::Reset).is_err() {
+                            return;
+                        }
+                    }
+                    last_profile = Some(profile.clone());
+                    self.stream_once(&profile, session_id, &feed, &mut cursor, &mut delay)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             let Err(detail) = result else {
                 return;
             };
@@ -368,16 +466,21 @@ impl Hub {
 
     async fn stream_once(
         &self,
-        runner: &Runner,
+        profile: &Profile,
         session_id: &str,
         feed: &Channel<Feed>,
+        cursor: &mut String,
         delay: &mut u64,
     ) -> Result<(), String> {
         let response = self
-            .request(runner, |profile| {
+            .request(profile, || {
                 let mut url = endpoint(&profile.url, &["api", "events"])?;
                 url.query_pairs_mut().append_pair("sessionId", session_id);
-                Ok(self.client.get(url).header("accept", "text/event-stream"))
+                let mut request = self.client.get(url).header("accept", "text/event-stream");
+                if !cursor.is_empty() {
+                    request = request.header("Last-Event-ID", cursor.as_str());
+                }
+                Ok(request)
             })
             .await?;
         if !response.status().is_success() {
@@ -390,56 +493,43 @@ impl Hub {
                 .map_err(|_| "Hub 实时连接心跳超时".to_string())?
                 .ok_or("Hub 实时连接已断开")?
                 .map_err(|_| "Hub 实时连接已断开".to_string())?;
-            let Ok(event) = serde_json::from_str::<Value>(&item.data) else {
-                continue;
-            };
-            let wire_type = event.get("type").and_then(Value::as_str);
-            let update = match wire_type {
-                Some("connection-changed")
-                    if event.pointer("/data/status").and_then(Value::as_str)
-                        == Some("connected") =>
-                {
+            let update = match serde_json::from_str::<HubEvent>(&item.data) {
+                Ok(HubEvent::ConnectionChanged { data }) if data.status == "connected" => {
                     *delay = 1;
-                    Feed::Connected
-                }
-                Some("message-received") => event
-                    .get("message")
-                    .cloned()
-                    .and_then(|message| serde_json::from_value(message).ok())
-                    .map(|message| Feed::Message { message })
-                    .unwrap_or(Feed::Invalidate),
-                Some("messages-consumed") => {
-                    match (
-                        event
-                            .get("localIds")
-                            .cloned()
-                            .and_then(|ids| serde_json::from_value(ids).ok()),
-                        event.get("invokedAt").and_then(Value::as_u64),
-                    ) {
-                        (Some(local_ids), Some(invoked_at)) => Feed::Consumed {
-                            local_ids,
-                            invoked_at,
-                        },
-                        _ => Feed::Invalidate,
+                    let resumed = data.resume.as_deref() == Some("ok");
+                    if !resumed {
+                        cursor.clear();
                     }
+                    Some(Feed::Connected { resumed })
                 }
-                Some("message-cancelled") => event
-                    .get("messageId")
-                    .and_then(Value::as_str)
-                    .map(|id| Feed::Cancelled {
-                        message_id: id.to_owned(),
-                    })
-                    .unwrap_or(Feed::Invalidate),
-                Some(
-                    "session-removed"
-                    | "messages-invalidated"
-                    | "messages-requeued"
-                    | "scheduled-matured",
-                ) => Feed::Invalidate,
-                _ => continue,
+                Ok(HubEvent::MessageReceived { message }) => Some(Feed::Message { message }),
+                Ok(HubEvent::MessagesConsumed {
+                    local_ids,
+                    invoked_at,
+                }) => Some(Feed::Consumed {
+                    local_ids,
+                    invoked_at,
+                }),
+                Ok(HubEvent::MessageCancelled { message_id }) => {
+                    Some(Feed::Cancelled { message_id })
+                }
+                Ok(
+                    HubEvent::SessionRemoved
+                    | HubEvent::MessagesInvalidated
+                    | HubEvent::MessagesRequeued
+                    | HubEvent::ScheduledMatured,
+                )
+                | Err(_) => Some(Feed::Invalidate),
+                _ => None,
             };
-            if feed.send(update).is_err() {
-                return Ok(());
+            if let Some(update) = update {
+                if feed.send(update).is_err() {
+                    return Ok(());
+                }
+            }
+            // The channel is ordered. The view repairs any overflow with a recent page.
+            if !item.id.is_empty() {
+                *cursor = item.id;
             }
         }
     }
@@ -514,6 +604,33 @@ mod tests {
                 .iter()
                 .any(|row| row.pointer("/preview/tone").and_then(Value::as_str) == Some("agent")));
         }
+    }
+
+    #[test]
+    fn retains_stream_identity_and_content_revision_on_hub_events() {
+        let event = serde_json::json!({
+            "type": "message-received",
+            "message": {
+                "id": "db-id",
+                "seq": 8,
+                "createdAt": 10,
+                "contentRevision": 9,
+                "content": {
+                    "role": "agent",
+                    "content": {
+                        "type": "codex",
+                        "data": { "type": "message", "id": "stream-id", "live": true, "message": "partial" }
+                    }
+                }
+            }
+        });
+        let HubEvent::MessageReceived { message } = serde_json::from_value(event).unwrap() else {
+            panic!()
+        };
+        let preview = message.preview.unwrap();
+        assert_eq!(preview.stream_id.as_deref(), Some("stream-id"));
+        assert!(preview.live);
+        assert_eq!(message.content_revision, Some(9));
     }
 
     #[test]
