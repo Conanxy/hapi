@@ -1,0 +1,17 @@
+{
+    "$schema": "../gen/schemas/desktop-schema.json",
+    "identifier": "runner-panel",
+    "description": "Local commands for the bundled Runner panel window",
+    "windows": ["main"],
+    "permissions": [
+        "allow-runner-snapshot",
+        "allow-runner-stop-session",
+        "allow-runner-service",
+        "allow-runner-log",
+        "allow-hub-sessions",
+        "allow-hub-messages",
+        "allow-open-hub-session",
+        "allow-watch-hub",
+        "allow-unwatch-hub"
+    ]
+}

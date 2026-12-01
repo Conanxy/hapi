@@ -1,0 +1,42 @@
+# HAPI Runner Panel
+
+HAPI Runner Panel is a macOS menu-bar companion for an installed HAPI Runner.
+Use it to view and stop local sessions, read recent Runner logs, and view
+conversation previews from the connected Hub. Closing the window hides the
+panel. Quitting the panel leaves Runner and its sessions running.
+
+## Build
+
+Requires macOS with Xcode command-line tools, Node.js 24 (or 22.12+), and Rust
+1.92 or later. From `desktop/runner-panel`:
+
+```sh
+npm ci
+npm run tauri build -- --no-sign -- --locked
+codesign --force --sign - "src-tauri/target/release/bundle/macos/HAPI Runner.app"
+```
+
+Open `src-tauri/target/release/bundle/macos/HAPI Runner.app`. This local build
+has an ad hoc signature for use on this Mac.
+
+## Connect
+
+The panel reads the existing HAPI home (`~/.hapi` by default, or `HAPI_HOME`).
+It discovers the local Runner through `runner.state.json` and uses the control
+server on loopback. For Hub authentication it uses the HAPI access token from
+`CLI_API_TOKEN` or the existing HAPI settings. The Hub address comes from the
+running Runner, then `HAPI_API_URL` or the existing settings. Hub credentials
+stay in the Rust process. Conversation previews and their last sync time are
+kept in memory.
+
+For start and stop the panel runs the installed `hapi` CLI. It uses the HAPI
+installation on PATH or in a standard location, including nvm. Set
+`HAPI_RUNNER_PANEL_CLI` to an absolute path to select a particular binary.
+When the panel has seen a running Runner, it retains that process's Hub
+address and workspace-root options for a subsequent start in macOS application
+settings. A supervisor with automatic restart can bring the Runner back
+after a stop. Observe the actual state shown by the panel.
+
+Hub errors affect chat sync separately from local controls. Some agents
+need Hub coordination to finish a stop, and the panel shows the Runner's
+actual result. Use **在 HAPI 中打开** for the full chat, sending and approvals.
