@@ -43,6 +43,13 @@ builds that support the session ID filter return only those summaries. A
 brief stream disconnect is repaired with the Hub's event cursor when the
 Hub still holds the missed events.
 
+The panel samples macOS physical memory footprint alongside the five-second
+local Runner refresh while the window is visible. The top bar shows the
+Runner process and the combined footprint of its process tree and managed
+session trees. A session row includes the session process and its descendants.
+Shared session runtimes are labeled, and the combined figure counts each PID
+once. An approximate value indicates that some processes could not be read.
+
 Hub errors affect chat sync separately from local controls. Some agents
 need Hub coordination to finish a stop, and the panel shows the Runner's
 actual result. Use **在 HAPI 中打开** for the full chat, sending and approvals.

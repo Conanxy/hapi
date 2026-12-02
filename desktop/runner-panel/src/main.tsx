@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
-    type MessageEvent, type LocalSession, type Session, errorText, messagesPage, useHub, useLog, useRunner, watchHub,
+    type MessageEvent, type LocalSession, type MemoryReading, type Session, errorText, messagesPage, useHub, useLog, useRunner, watchHub,
 } from './connection'
 import { type Conversation, applyFeedBatch, compareMessages, syncPage } from './conversation'
 import './styles.css'
@@ -41,6 +41,19 @@ function activity(session: Session | undefined, stale: boolean) {
         return { label: '进行中', color: 'mint' }
     }
     return { label: '空闲', color: 'neutral' }
+}
+
+function memorySize(reading: MemoryReading | null | undefined) {
+    if (!reading) return '—'
+    const mib = reading.bytes / (1024 * 1024)
+    const size = mib >= 1024 ? `${(mib / 1024).toFixed(2)} GiB` : `${Math.round(mib)} MiB`
+    return reading.incomplete ? `≈${size}` : size
+}
+
+function memoryDetails(reading: MemoryReading | null | undefined, label: string) {
+    if (!reading) return `${label}，暂无内存数据`
+    const missing = reading.incomplete ? '，部分进程暂不可读' : ''
+    return `${label}，已采样 ${reading.processCount} 个进程${missing}`
 }
 
 function Dot({ color }: { color: string }) {
@@ -133,6 +146,14 @@ function App() {
                     <div className="health-title"><Dot color={runnerStatus === 'running' ? 'mint' : runnerStatus === 'unavailable' ? 'amber' : 'neutral'} /><strong>本机 Runner</strong><span>{runnerStatus ? runnerLabel[runnerStatus] : '正在检查'}</span></div>
                     <div className="health-detail">{runner.error ?? runner.data?.detail
                         ?? (runner.data?.pid ? `PID ${runner.data.pid} · ${runner.data.version ?? ''}` : '等待本机状态')}</div>
+                    {runnerStatus === 'running' && <div className="runner-memory" aria-label="Runner 内存占用">
+                        <span title={memoryDetails(runner.data?.memory.process, 'Runner 后台进程')}>
+                            本体 <strong>{memorySize(runner.data?.memory.process)}</strong>
+                        </span>
+                        <span title={memoryDetails(runner.data?.memory.total, 'Runner 与受管会话的进程合计，已按 PID 去重')}>
+                            含会话合计 <strong>{memorySize(runner.data?.memory.total)}</strong>
+                        </span>
+                    </div>}
                 </div>
                 <div className="health-cell">
                     <div className="health-title"><Dot color={hubOk ? 'mint' : hub.error ? 'amber' : 'neutral'} /><strong>Hub</strong><span>{hubOk ? '已连接' : hub.error ? '同步失败' : '正在连接'}</span></div>
@@ -161,7 +182,17 @@ function App() {
                                 return <button key={id} aria-current={selectedRow ? 'true' : undefined}
                                     className="session-row" onClick={() => setSelection(id)}>
                                     <span className="row-title" title={titleFor(summary, id)}>{titleFor(summary, id)}</span>
-                                    <span className="row-detail"><Dot color={state.color} />{state.label}<span className="row-pid">PID {row.pid}</span></span>
+                                    <span className="row-detail">
+                                        <span className="row-state"><Dot color={state.color} />{state.label}</span>
+                                        <span className="row-metrics">
+                                            <span className="row-pid">PID {row.pid}</span>
+                                            <span className="row-footprint"
+                                                title={memoryDetails(row.memory?.reading, row.memory?.shared ? '与其他会话共享进程' : '会话进程及其子进程')}>
+                                                {row.memory?.shared && <span className="shared-memory">共享 </span>}
+                                                <strong>{memorySize(row.memory?.reading)}</strong>
+                                            </span>
+                                        </span>
+                                    </span>
                                 </button>
                             })}
                             {rows.length === 0 && <p className="list-empty">{runnerStatus === 'running' ? '当前没有 Runner 管理的会话。' : 'Runner 连接后会显示会话。'}</p>}

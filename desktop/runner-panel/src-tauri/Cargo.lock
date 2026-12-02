@@ -1234,6 +1234,7 @@ dependencies = [
  "dirs",
  "eventsource-stream",
  "futures-util",
+ "libc",
  "open",
  "reqwest 0.12.28",
  "serde",

@@ -1,4 +1,5 @@
 mod hub;
+mod memory;
 mod runner;
 
 use hub::{Feed, Hub, Messages, Sessions};

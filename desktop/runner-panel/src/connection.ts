@@ -1,12 +1,19 @@
 import { Channel, invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-export type LocalSession = { happySessionId: string; pid: number; startedBy: string }
+export type MemoryReading = { bytes: number; processCount: number; incomplete: boolean }
+export type LocalSession = {
+    happySessionId: string
+    pid: number
+    startedBy: string
+    memory: { reading: MemoryReading | null; shared: boolean } | null
+}
 export type RunnerSnapshot = {
     status: 'running' | 'stopped' | 'unavailable'
     pid: number | null
     version: string | null
     heartbeat: string | null
+    memory: { process: MemoryReading | null; total: MemoryReading | null }
     sessions: LocalSession[]
     detail: string | null
 }

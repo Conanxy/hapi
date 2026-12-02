@@ -56,7 +56,7 @@ button.danger-quiet { color: var(--danger); }
 h1, h2, p { margin: 0; }
 h1, h2 { letter-spacing: -0.025em; }
 h2 { font-size: 16px; }
-time, .row-pid, .health-detail, .sidebar-footer span { font-variant-numeric: tabular-nums; }
+time, .row-pid, .row-footprint, .health-detail, .runner-memory, .sidebar-footer span { font-variant-numeric: tabular-nums; }
 .shell { display: flex; flex-direction: column; height: 100dvh; min-height: 450px; }
 .topbar {
     display: grid;
@@ -96,6 +96,16 @@ time, .row-pid, .health-detail, .sidebar-footer span { font-variant-numeric: tab
 .health-title { display: flex; align-items: center; gap: 8px; }
 .health-title span:not(.dot) { color: var(--muted); font-size: 12px; }
 .health-detail { font-size: 11px; color: var(--muted); margin: 4px 0 0 16px; overflow-wrap: anywhere; }
+.runner-memory {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px 12px;
+    margin: 5px 0 0 16px;
+    color: var(--muted);
+    font-size: 11px;
+}
+.runner-memory span { white-space: nowrap; }
+.runner-memory strong, .row-footprint strong { color: var(--ink); font-weight: 650; }
 .health-action { padding-left: 9px; }
 .dot { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 40%; background: var(--muted); }
 .dot--mint { background: var(--mint); }
@@ -134,7 +144,9 @@ time, .row-pid, .health-detail, .sidebar-footer span { font-variant-numeric: tab
 .row-title { display: block; width: 100%; font-weight: 610; overflow: hidden; text-overflow: ellipsis; }
 .row-detail { display: flex; width: 100%; align-items: center; gap: 7px; margin-top: 4px; color: var(--muted); font-size: 11px; }
 .row-detail .dot { width: 6px; height: 6px; }
-.row-pid { margin-left: auto; }
+.row-state { display: flex; align-items: center; gap: 6px; flex: none; }
+.row-metrics { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 2px 7px; margin-left: auto; }
+.row-footprint { white-space: nowrap; }
 .sidebar-footer { display: flex; flex-wrap: wrap; gap: 4px 8px; border-top: 1px solid var(--line); padding: 10px 15px; color: var(--muted); font-size: 11px; }
 .list-empty { padding: 10px 8px; color: var(--muted); font-size: 12px; }
 .detail { display: flex; flex-direction: column; min-width: 0; min-height: 0; }

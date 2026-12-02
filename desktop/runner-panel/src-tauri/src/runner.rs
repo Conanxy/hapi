@@ -1,3 +1,4 @@
+use crate::memory::{self, RunnerMemory, SessionMemory};
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,6 +37,8 @@ struct LocalSession {
     happy_session_id: String,
     pid: u32,
     started_by: String,
+    #[serde(skip_deserializing)]
+    memory: Option<SessionMemory>,
 }
 
 #[derive(Deserialize)]
@@ -50,6 +53,7 @@ pub struct Snapshot {
     pid: Option<u32>,
     version: Option<String>,
     heartbeat: Option<String>,
+    memory: RunnerMemory,
     sessions: Vec<LocalSession>,
     detail: Option<String>,
 }
@@ -337,6 +341,7 @@ impl Runner {
             pid: None,
             version: None,
             heartbeat: None,
+            memory: RunnerMemory::default(),
             sessions: Vec::new(),
             detail: None,
         };
@@ -346,7 +351,18 @@ impl Runner {
                 result.version = Some(state.started_with_cli_version.clone());
                 result.heartbeat = state.last_heartbeat.clone();
                 match self.children(&state).await {
-                    Ok(rows) => {
+                    Ok(mut rows) => {
+                        let pid = state.pid;
+                        let session_pids: Vec<_> = rows.iter().map(|row| row.pid).collect();
+                        if let Ok(sample) =
+                            tokio::task::spawn_blocking(move || memory::sample(pid, &session_pids))
+                                .await
+                        {
+                            for row in &mut rows {
+                                row.memory = sample.sessions.get(&row.pid).copied();
+                            }
+                            result.memory = sample.runner;
+                        }
                         self.remember(state).await;
                         result.status = "running";
                         result.sessions = rows;
@@ -764,6 +780,21 @@ mod tests {
             let (local, remote) =
                 futures_util::future::join(runner.snapshot(), hub.sessions(&runner, &[])).await;
             assert_eq!(local.status, "running", "{:?}", local.detail);
+            #[cfg(target_os = "macos")]
+            {
+                assert!(local.memory.process.is_some());
+                if !local.sessions.is_empty() {
+                    assert!(local
+                        .sessions
+                        .iter()
+                        .any(|session| session.memory.and_then(|memory| memory.reading).is_some()));
+                }
+                assert!(local.memory.total.is_some());
+                assert!(local
+                    .sessions
+                    .iter()
+                    .all(|session| session.memory.is_some()));
+            }
             assert!(matches!(remote, Err(ref reason) if reason.contains("连接 Hub")));
         });
     }
