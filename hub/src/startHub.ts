@@ -5,6 +5,7 @@ import { NotificationHub } from './notifications/notificationHub'
 import type { NotificationChannel } from './notifications/notificationTypes'
 import { HappyBot } from './telegram/bot'
 import { startWebServer } from './web/server'
+import { getOrCreateHubId } from './config/hubId'
 import { getOrCreateJwtSecret } from './config/jwtSecret'
 import { getOrCreateOwnerId } from './config/ownerId'
 import { createSocketServer } from './socket/server'
@@ -170,6 +171,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     }
 
     const store = new Store(config.dbPath)
+    const hubId = await getOrCreateHubId()
     const jwtSecret = await getOrCreateJwtSecret()
     const vapidKeys = await getOrCreateVapidKeys(config.dataDir)
     const vapidSubject = process.env.VAPID_SUBJECT ?? 'mailto:admin@hapi.run'
@@ -208,7 +210,7 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
     const notificationChannels: NotificationChannel[] = []
     // Native providers run before Web Push so providers that suppress it
     // can record successful sends for the current dispatch.
-    const nativePushProviders = createNativePushProviders(config, { store })
+    const nativePushProviders = createNativePushProviders(config, { store, hubId })
     for (const provider of nativePushProviders) {
         if (provider.channel) notificationChannels.push(provider.channel)
         console.log(`[Hub] ${provider.id} push: ${provider.status}`)
@@ -260,7 +262,8 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
         socketEngine: socketServer.engine,
         corsOrigins,
         relayMode: relayFlag.enabled,
-        officialWebUrl
+        officialWebUrl,
+        hubId
     })
 
     // Start the bot if configured
@@ -306,12 +309,13 @@ export async function startHub(options: StartHubOptions = {}): Promise<HubInstan
 
             console.log('[Web] Public: ' + tunnelUrl)
 
-            // Generate direct access link with hub and token
+            // Generate direct access link with hub and token in #fragment so
+            // credentials never travel in HTTP request logs or Referer headers.
             const params = new URLSearchParams({
                 hub: tunnelUrl,
                 token: config.cliApiToken
             })
-            const directAccessUrl = `${officialWebUrl}/?${params.toString()}`
+            const directAccessUrl = `${officialWebUrl}/#${params.toString()}`
 
             console.log('')
             console.log('Open in browser:')

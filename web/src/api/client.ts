@@ -27,6 +27,8 @@ import type {
     MessagesResponse,
     ClaudeImportSessionsResponse,
     ClaudeLocalSessionsResponse,
+    CursorImportSessionsResponse,
+    CursorLocalSessionsResponse,
     OpencodeImportSessionsResponse,
     OpencodeLocalSessionsResponse,
     PermissionMode,
@@ -266,7 +268,7 @@ export function serializeSendMessage(
     localId?: string | null,
     attachments?: AttachmentMetadata[],
     scheduledAt?: number | null,
-    deliveryMode?: MessageDeliveryMode,
+    deliveryMode?: MessageDeliveryMode | 'default',
 ): string {
     return JSON.stringify({
         text,
@@ -298,6 +300,7 @@ export class ApiClient {
     private requestBodyLimitBytes: number | null = null
     private requestBodyLimitLoaded = false
     private requestBodyLimitPromise: Promise<void> | null = null
+    private followUpDefaultSupport: Promise<boolean> | null = null
 
     constructor(token: string, options?: ApiClientOptions) {
         this.token = token
@@ -630,6 +633,21 @@ export class ApiClient {
         })
     }
 
+    async getCursorSessions(cwd?: string | null, machineId?: string | null): Promise<CursorLocalSessionsResponse> {
+        const params = new URLSearchParams()
+        if (cwd?.trim()) params.set('cwd', cwd.trim())
+        if (machineId?.trim()) params.set('machineId', machineId.trim())
+        const query = params.size ? `?${params.toString()}` : ''
+        return await this.request<CursorLocalSessionsResponse>(`/api/cursor/sessions${query}`)
+    }
+
+    async importCursorSessions(payload: { sessionIds: string[]; cwd?: string | null; machineId?: string | null }): Promise<CursorImportSessionsResponse> {
+        return await this.request<CursorImportSessionsResponse>('/api/cursor/import-sessions', {
+            method: 'POST',
+            body: JSON.stringify(payload)
+        })
+    }
+
     async archiveCodexSession(sessionId: string, machineId?: string | null): Promise<CodexArchiveSessionResponse> {
         return await this.request<CodexArchiveSessionResponse>('/api/codex/archive-session', {
             method: 'POST',
@@ -917,7 +935,11 @@ export class ApiClient {
         scheduledAt?: number | null,
         deliveryMode?: MessageDeliveryMode,
     ): Promise<void> {
-        const body = serializeSendMessage(text, localId, attachments, scheduledAt, deliveryMode)
+        // No explicit mode: the hub applies its follow-up default. Hubs that do
+        // not advertise one reject `default`, so ask those to queue instead.
+        const resolvedDeliveryMode = deliveryMode
+            ?? (await this.hubSupportsFollowUpDefault() ? 'default' : 'queue')
+        const body = serializeSendMessage(text, localId, attachments, scheduledAt, resolvedDeliveryMode)
         await this.assertRequestBodySize(new Blob([body]).size)
         await this.request(`/api/sessions/${encodeURIComponent(sessionId)}/messages`, {
             method: 'POST',
@@ -1259,7 +1281,25 @@ export class ApiClient {
     }
 
     async getHubSettings(): Promise<HubSettingsResponse> {
-        return await this.request<HubSettingsResponse>('/api/hub-settings')
+        const settings = await this.request<HubSettingsResponse>('/api/hub-settings')
+        this.followUpDefaultSupport = Promise.resolve(settings.followUpDefault !== undefined)
+        return settings
+    }
+
+    /** Hubs before the follow-up default omit `followUpDefault` and reject `deliveryMode: 'default'`. */
+    private hubSupportsFollowUpDefault(): Promise<boolean> {
+        if (this.followUpDefaultSupport) return this.followUpDefaultSupport
+        const probe: Promise<boolean> = this.getHubSettings()
+            .then((settings) => settings.followUpDefault !== undefined)
+            .catch(() => {
+                // Another settings read may have succeeded meanwhile; use it.
+                if (this.followUpDefaultSupport !== probe) return this.followUpDefaultSupport ?? false
+                // Queue this send; ask again on the next one.
+                this.followUpDefaultSupport = null
+                return false
+            })
+        this.followUpDefaultSupport = probe
+        return probe
     }
 
     async updateHubSettings(settings: UpdateHubSettingsRequest): Promise<HubSettingsResponse> {

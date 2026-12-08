@@ -21,7 +21,7 @@ type SendMessageInput = {
     createdAt: number
     attachments?: AttachmentMetadata[]
     scheduledAt?: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
     draftGuard?: { sessionId: string; revision: number }
 }
 
@@ -66,7 +66,7 @@ export type SendErrorInfo = {
     text: string
     error: unknown
     scheduledAt: number | null
-    deliveryMode: MessageDeliveryMode
+    deliveryMode?: MessageDeliveryMode
     /** True only after the message mutation was started. */
     mutationStarted: boolean
     hasAttachments?: boolean
@@ -294,7 +294,7 @@ export function useSendMessage(
         text: string,
         attachments?: AttachmentMetadata[],
         scheduledAt?: number | null,
-        deliveryMode: MessageDeliveryMode = 'queue',
+        deliveryMode?: MessageDeliveryMode,
         preparedLocalId?: string,
         draftRevision?: number,
     ): Promise<SendMessageAcceptance | false> => {

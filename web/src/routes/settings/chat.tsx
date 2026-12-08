@@ -103,6 +103,19 @@ export default function SettingsChatPage() {
         },
     })
 
+    const followUpMutation = useMutation({
+        mutationFn: async (followUpDefault: 'queue' | 'steer') => {
+            if (!api) throw new Error('API unavailable')
+            return await api.updateHubSettings({ followUpDefault })
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(queryKeys.hubSettings, data)
+        },
+        onError: async () => {
+            await queryClient.invalidateQueries({ queryKey: queryKeys.hubSettings })
+        },
+    })
+
     return (
         <SettingsPageContent description={t('settings.chat.description')}>
             <SettingsSection title={t('settings.chat.input')}>
@@ -121,6 +134,22 @@ export default function SettingsChatPage() {
                     ]}
                     onChange={setComposerEscapeBehavior}
                 />
+                {isOwner && hubSettingsQuery.data ? (
+                    <SettingsChoiceGroup
+                        label={t('settings.chat.followUpDefault')}
+                        description={followUpMutation.error instanceof Error
+                            ? followUpMutation.error.message
+                            : t('settings.chat.followUpDefault.desc')}
+                        value={followUpMutation.isPending ? followUpMutation.variables : hubSettingsQuery.data.followUpDefault ?? 'queue'}
+                        options={[
+                            { value: 'steer', label: t('settings.chat.followUpDefault.steer') },
+                            { value: 'queue', label: t('settings.chat.followUpDefault.queue') },
+                        ]}
+                        onChange={(value) => {
+                            if (!followUpMutation.isPending) followUpMutation.mutate(value)
+                        }}
+                    />
+                ) : null}
                 <ComposerToolbarLayoutControl />
                 <TextContextThresholdSettings />
             </SettingsSection>

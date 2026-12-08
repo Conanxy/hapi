@@ -1,4 +1,5 @@
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { canonicalJson, encryptEnvelope, PUSH_KEY_LENGTH, PUSH_NONCE_LENGTH, PUSH_TAG_LENGTH } from '../push-native/envelope'
 import type { EncryptedPushTransport } from '../push-native/transport'
 import type { NativePushSender, NativePushPayload, NativePushResult, NativePushTarget } from '../push-native/types'
@@ -23,6 +24,7 @@ export function androidRelayPlaintext(data: NativePushPayload['data']): string |
         sessionId: data.sessionId,
         requestId: data.requestId,
         contractVersion: data.contractVersion,
+        ...(data.hubId ? { hubId: data.hubId } : {}),
         title: 'HAPI',
         body: 'New activity'
     })
@@ -35,6 +37,7 @@ export class AndroidRelayService implements NativePushSender {
     async sendToNamespace(namespace: string, payload: NativePushPayload, target?: NativePushTarget): Promise<NativePushResult> {
         const devices = this.store.fcm.getDevicesByNamespace(namespace, ['phone'])
             .filter(device => !target || (device.deviceId === target.deviceId && device.platform === target.platform))
+            .filter(device => isNativePushEventEnabled(device.preferences, payload.data.type))
         const result: NativePushResult = { sent: 0, failed: 0, invalidTokens: [] }
         if (!devices.length) return result
         const plaintext = androidRelayPlaintext(payload.data)

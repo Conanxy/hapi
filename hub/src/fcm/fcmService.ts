@@ -1,4 +1,5 @@
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import { getFcmAccessToken, FCM_REQUEST_TIMEOUT_MS, type ServiceAccount } from './fcmAuth'
 import type { NativePushPayload, NativePushResult, NativePushSender, NativePushTarget } from '../push-native/types'
 
@@ -71,6 +72,7 @@ export class FcmService implements NativePushSender {
         // those go through IosPushService, never through FCM.
         const devices = this.store.fcm.getDevicesByNamespace(namespace, ['phone', 'wear'])
             .filter(device => !target || (device.deviceId === target.deviceId && device.platform === target.platform))
+            .filter(device => isNativePushEventEnabled(device.preferences, payload.data.type))
         if (devices.length === 0) {
             return { sent: 0, failed: 0, invalidTokens: [] }
         }
@@ -143,6 +145,9 @@ export class FcmService implements NativePushSender {
             dataRecord.tag = payload.tag
         } else if (payload.data.tag) {
             dataRecord.tag = payload.data.tag
+        }
+        if (payload.data.hubId) {
+            dataRecord.hubId = payload.data.hubId
         }
 
         // Data-only: if we also send `notification`, Android does not call

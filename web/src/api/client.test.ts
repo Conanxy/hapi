@@ -372,7 +372,7 @@ describe('ApiClient error mapping', () => {
         }), { status: 200 }))
 
         const api = new ApiClient('test-token')
-        await expect(api.sendMessage('session-1', '你好你好你好你好', 'local-1'))
+        await expect(api.sendMessage('session-1', '你好你好你好你好', 'local-1', undefined, null, 'queue'))
             .rejects.toMatchObject({ status: 413, code: 'request_body_too_large' })
 
         expect(fetchMock).toHaveBeenCalledTimes(1)
@@ -380,7 +380,7 @@ describe('ApiClient error mapping', () => {
     })
 
     it('allows requests exactly at the advertised byte limit', async () => {
-        const body = JSON.stringify({ text: '你好', localId: 'local-1' })
+        const body = JSON.stringify({ text: '你好', localId: 'local-1', deliveryMode: 'queue' })
         fetchMock
             .mockResolvedValueOnce(new Response(JSON.stringify({
                 status: 'ok',
@@ -390,10 +390,89 @@ describe('ApiClient error mapping', () => {
             .mockResolvedValueOnce(new Response(JSON.stringify({ ok: true }), { status: 200 }))
 
         const api = new ApiClient('test-token')
-        await api.sendMessage('session-1', '你好', 'local-1')
+        await api.sendMessage('session-1', '你好', 'local-1', undefined, null, 'queue')
 
         expect(fetchMock).toHaveBeenCalledTimes(2)
         expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/sessions/session-1/messages')
+    })
+
+    it('asks for the hub follow-up default when no mode is selected', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/health',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'default',
+        })
+    })
+
+    it('queues on a hub without a follow-up default, which rejects default', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response(JSON.stringify({ sessionSummaryInChat: false }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        await new ApiClient('test-token').sendMessage('s1', 'hello', 'local-1')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+    })
+
+    it('queues when the hub settings cannot be read, and asks again on the next send', async () => {
+        fetchMock
+            .mockResolvedValueOnce(new Response('unavailable', { status: 503 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        await api.sendMessage('s1', 'hello', 'local-1')
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(JSON.parse(String(fetchMock.mock.calls[2]?.[1]?.body))).toEqual({
+            text: 'hello', localId: 'local-1', deliveryMode: 'queue',
+        })
+        expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/hub-settings')
+        expect(JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body))).toEqual({
+            text: 'again', localId: 'local-2', deliveryMode: 'default',
+        })
+    })
+
+    it('keeps a successful settings read when a concurrent probe fails', async () => {
+        let failProbe!: (response: Response) => void
+        fetchMock
+            .mockImplementationOnce(() => new Promise<Response>((resolve) => { failProbe = resolve }))
+            .mockResolvedValueOnce(new Response(JSON.stringify({ followUpDefault: 'steer' }), { status: 200 }))
+            .mockImplementation(async () => new Response(JSON.stringify({}), { status: 200 }))
+
+        const api = new ApiClient('test-token')
+        const send = api.sendMessage('s1', 'hello', 'local-1')
+        await api.getHubSettings()
+        failProbe(new Response('unavailable', { status: 503 }))
+        await send
+        await api.sendMessage('s1', 'again', 'local-2')
+
+        expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
+            '/api/hub-settings',
+            '/api/hub-settings',
+            '/health',
+            '/api/sessions/s1/messages',
+            '/api/sessions/s1/messages',
+        ])
+        expect(JSON.parse(String(fetchMock.mock.calls[3]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
+        expect(JSON.parse(String(fetchMock.mock.calls[4]?.[1]?.body))).toMatchObject({ deliveryMode: 'default' })
     })
 
     it('posts a steer for a queued message', async () => {

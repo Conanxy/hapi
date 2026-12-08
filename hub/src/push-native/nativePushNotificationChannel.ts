@@ -13,7 +13,7 @@ export class NativePushNotificationChannel implements NotificationChannel {
     constructor(
         private readonly sender: NativePushSender,
         store?: Store,
-        private readonly options: { suppressWebPushOnDelivery?: boolean } = {}
+        private readonly options: { suppressWebPushOnDelivery?: boolean; hubId?: string } = {}
     ) {
         this.composer = new NativeNotificationComposer(store)
     }
@@ -59,7 +59,8 @@ export class NativePushNotificationChannel implements NotificationChannel {
                 body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: 'error',
-                tag
+                tag,
+                ...(this.options.hubId ? { hubId: this.options.hubId } : {})
             }
         }, ctx)
         if (result.sent > 0) {
@@ -86,7 +87,8 @@ export class NativePushNotificationChannel implements NotificationChannel {
                 body: composed.body,
                 contractVersion: NATIVE_CONTRACT_VERSION,
                 severity: composed.severity,
-                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {})
+                ...(composed.notifySummary ? { notifySummary: composed.notifySummary } : {}),
+                ...(this.options.hubId ? { hubId: this.options.hubId } : {})
             }
         }
     }

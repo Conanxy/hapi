@@ -15,7 +15,7 @@ import type { NativePushPlatform } from './platforms'
 import type { NativePushSender } from './types'
 
 export type NativePushSettings = AndroidPushSettings & IosPushSettings & VivoPushSettings
-export type NativePushContext = { store: Store }
+export type NativePushContext = { store: Store; hubId?: string }
 export type ResolvedPushProvider = {
     id: string
     platforms: readonly NativePushPlatform[]
@@ -35,14 +35,14 @@ const providers: readonly NativePushProvider[] = [
     {
         id: 'android',
         platforms: ['phone', 'wear'],
-        create(settings, { store }) {
+        create(settings, { store, hubId }) {
             const config = resolveAndroidPushConfig(settings)
             if (config.mode === 'off') return { channel: null, status: `off (${config.reason})` }
             const sender = config.mode === 'fcm'
                 ? new FcmService(config.fcm.projectId, config.fcm.serviceAccount, store)
                 : new AndroidRelayService(new RelayClient(config.relayUrl, 'android'), store)
             return {
-                channel: new NativePushNotificationChannel(sender, store),
+                channel: new NativePushNotificationChannel(sender, store, { hubId }),
                 testSender: sender,
                 testPlatforms: config.mode === 'fcm' ? ['phone', 'wear'] : ['phone'],
                 status: config.mode === 'fcm' ? 'fcm' : 'encrypted relay'
@@ -52,12 +52,12 @@ const providers: readonly NativePushProvider[] = [
     {
         id: 'vivo',
         platforms: ['vivo'],
-        create(settings, { store }) {
+        create(settings, { store, hubId }) {
             const config = resolveVivoPushConfig(settings)
             if (config.mode === 'off') return { channel: null, status: `off (${config.reason})` }
             const sender = new VivoPushService(config, store)
             return {
-                channel: new NativePushNotificationChannel(sender, store, { suppressWebPushOnDelivery: false }),
+                channel: new NativePushNotificationChannel(sender, store, { suppressWebPushOnDelivery: false, hubId }),
                 testSender: sender,
                 status: 'test (online devices only; provider daily quota applies)'
             }
@@ -66,12 +66,12 @@ const providers: readonly NativePushProvider[] = [
     {
         id: 'ios',
         platforms: ['ios'],
-        create(settings, { store }) {
+        create(settings, { store, hubId }) {
             const config = resolveIosPushConfig(settings)
             if (config.mode === 'off') return { channel: null, status: `off (${config.reason})` }
             const transport = config.mode === 'apns' ? new ApnsClient(config) : new RelayClient(config.relayUrl, 'ios')
             return {
-                channel: new IosPushNotificationChannel(new IosPushService(transport, store), store),
+                channel: new IosPushNotificationChannel(new IosPushService(transport, store), store, hubId),
                 status: config.mode
             }
         }

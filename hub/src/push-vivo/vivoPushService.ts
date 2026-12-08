@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { NativePushSender, NativePushPayload, NativePushResult, NativePushTarget } from '../push-native/types'
 import { canonicalJson, encryptEnvelope, PUSH_KEY_LENGTH } from '../push-native/envelope'
 import type { Store } from '../store'
+import { isNativePushEventEnabled } from '../store/fcmDevices'
 import type { VivoPushConfig } from './vivoPushConfig'
 
 const VIVO_API = 'https://api-push.vivo.com.cn'
@@ -34,7 +35,8 @@ export function vivoNotificationIntent(pushKey: string | null, payload: NativePu
     const envelope = encryptEnvelope(key, canonicalJson({
         sessionId: payload.data.sessionId,
         type: payload.data.type,
-        contractVersion: payload.data.contractVersion
+        contractVersion: payload.data.contractVersion,
+        ...(payload.data.hubId ? { hubId: payload.data.hubId } : {})
     }))
     const uri = 'intent://push#Intent;scheme=hapicompanion;package=run.hapi.companion;' +
         'component=run.hapi.companion/app.hapi.companion.MainActivity;' +
@@ -55,6 +57,7 @@ export class VivoPushService implements NativePushSender {
     async sendToNamespace(namespace: string, payload: NativePushPayload, target?: NativePushTarget): Promise<NativePushResult> {
         const devices = this.store.fcm.getDevicesByNamespace(namespace, ['vivo'])
             .filter(device => !target || (device.deviceId === target.deviceId && device.platform === target.platform))
+            .filter(device => isNativePushEventEnabled(device.preferences, payload.data.type))
         const result: NativePushResult = { sent: 0, failed: 0, invalidTokens: [] }
         if (devices.length === 0) return result
 

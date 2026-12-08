@@ -8,9 +8,14 @@
 
 ## 版本与上游基线
 
-- 源码版本为 `0.36.7-youngfine.1`，合入上游标签 `v0.36.7`（`4e36c995`）并保留个人二开改动。
+- 源码版本为 `0.37.3-youngfine.1`，合入上游标签 `v0.37.3`（`12f090e0`）并保留个人二开改动。
 - 可通过 `npm view @youngfine/hapi version --registry=https://registry.npmjs.org` 查询 npm 最新发布版本；源码版本可能领先于 npm。
 - npm 主包及五个平台包覆盖 macOS ARM64/x64、Linux ARM64/x64、Windows x64，包含 CLI、Hub 和内嵌网页；原生 iOS、Android 更新已包含在源码中，npm 包不包含 APK 或 iOS 应用构建。
+
+## 0.37.3-youngfine.1 更新内容
+
+- 合入上游会话分组、跨会话回复、Runner 磁盘用量展示和子进程输出阻塞修复。
+- 保留个人版消息发送失败恢复和 Web Push 完成通知，并兼容上游按设备设置原生推送偏好。
 
 ## 0.36.7-youngfine.1 更新内容
 

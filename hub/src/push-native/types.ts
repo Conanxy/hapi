@@ -15,6 +15,7 @@ export type NativePushData = {
     severity?: 'info' | 'success' | 'warning' | 'error'
     notifySummary?: string
     tag?: string
+    hubId?: string
 }
 
 export type NativePushPayload = {

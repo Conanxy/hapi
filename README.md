@@ -8,9 +8,14 @@ This project is a personal fork of [tiann/hapi](https://github.com/tiann/hapi).
 
 ## Version and Upstream Baseline
 
-- Source version: `0.36.7-youngfine.1`, integrating upstream tag `v0.36.7` (`4e36c995`) and preserving the fork's custom changes.
+- Source version: `0.37.3-youngfine.1`, integrating upstream tag `v0.37.3` (`12f090e0`) and preserving the fork's custom changes.
 - Check the latest published npm version with `npm view @youngfine/hapi version --registry=https://registry.npmjs.org`; the source can be ahead of npm.
 - The npm wrapper and five platform packages cover macOS ARM64/x64, Linux ARM64/x64, and Windows x64, and include the CLI, Hub, and embedded Web client. Native iOS and Android changes are included in the source; npm does not include an APK or an iOS app build.
+
+## What's New in 0.37.3-youngfine.1
+
+- Adds upstream session groups, peer replies, Runner disk reporting, and a fix for child stdout blocking.
+- Keeps the fork's failed-send recovery and Web Push completion preference alongside upstream per-device native push preferences.
 
 ## What's New in 0.36.7-youngfine.1
 

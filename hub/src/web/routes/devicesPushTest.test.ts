@@ -18,7 +18,7 @@ function fixture() {
     }
     const app = new Hono<WebAppEnv>()
     app.use('*', async (c, next) => { c.set('namespace', 'mine'); await next() })
-    app.route('/api', createDevicesRoutes(store, [provider]))
+    app.route('/api', createDevicesRoutes(store, { providers: [provider] }))
     const post = (body: unknown = target) => app.request('/api/devices/test', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
     })

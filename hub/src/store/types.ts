@@ -80,6 +80,15 @@ export type StoredPushSubscription = {
 
 export type NativeDevicePlatform = import('../push-native/platforms').NativePushPlatform
 
+export type NativePushPreferences = {
+    ready: boolean
+    permissionRequest: boolean
+    inputRequest: boolean
+    modelError: boolean
+}
+
+export type NativePushPreferencesInput = Partial<NativePushPreferences>
+
 export type StoredFcmDevice = {
     id: number
     namespace: string
@@ -93,6 +102,10 @@ export type StoredFcmDevice = {
      * null for legacy phone/Wear registrations.
      */
     pushKey: string | null
+    /**
+     * Per-device push event filter. Null means unset (all event types enabled).
+     */
+    preferences: NativePushPreferences | null
     createdAt: number
     updatedAt: number
 }
