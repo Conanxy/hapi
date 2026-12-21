@@ -8,9 +8,14 @@
 
 ## 版本与上游基线
 
-- 源码版本为 `0.37.3-youngfine.1`，合入上游标签 `v0.37.3`（`12f090e0`）并保留个人二开改动。
+- 源码版本为 `0.37.3-youngfine.2`，合入上游标签 `v0.37.3`（`12f090e0`）及上游 PR `#2858`（`22e26305`），并保留个人二开改动。
 - 可通过 `npm view @youngfine/hapi version --registry=https://registry.npmjs.org` 查询 npm 最新发布版本；源码版本可能领先于 npm。
 - npm 主包及五个平台包覆盖 macOS ARM64/x64、Linux ARM64/x64、Windows x64，包含 CLI、Hub 和内嵌网页；原生 iOS、Android 更新已包含在源码中，npm 包不包含 APK 或 iOS 应用构建。
+
+## 0.37.3-youngfine.2 更新内容
+
+- 单独引入上游 PR `#2858`（`22e26305`）：当 `agy acp` 上报版本 `>= 1.5.27` 时，为 Antigravity（`hapi agy`）开放 `list_peers`、`inspect_peer`、`ping_peer`、`spawn_peer` 四个跨会话工具。
+- 跨会话工具调用仍经 `AcpPermissionHandler` 审批，自动批准白名单仅保留 `change_title`、`session_job`、`skill_lookup`；其余与 Codex 的差距（`session_waiting`、`link_pr`、`display_*`、`search_peers`）在上游 issue `#3024` 跟进。
 
 ## 0.37.3-youngfine.1 更新内容
 

@@ -8,9 +8,14 @@ This project is a personal fork of [tiann/hapi](https://github.com/tiann/hapi).
 
 ## Version and Upstream Baseline
 
-- Source version: `0.37.3-youngfine.1`, integrating upstream tag `v0.37.3` (`12f090e0`) and preserving the fork's custom changes.
+- Source version: `0.37.3-youngfine.2`, integrating upstream tag `v0.37.3` (`12f090e0`), upstream PR `#2858` (`22e26305`), and preserving the fork's custom changes.
 - Check the latest published npm version with `npm view @youngfine/hapi version --registry=https://registry.npmjs.org`; the source can be ahead of npm.
 - The npm wrapper and five platform packages cover macOS ARM64/x64, Linux ARM64/x64, and Windows x64, and include the CLI, Hub, and embedded Web client. Native iOS and Android changes are included in the source; npm does not include an APK or an iOS app build.
+
+## What's New in 0.37.3-youngfine.2
+
+- Cherry-picks upstream PR `#2858` (`22e26305`) to expose `list_peers`, `inspect_peer`, `ping_peer`, and `spawn_peer` on Antigravity (`hapi agy`) ACP sessions when `agy acp` reports version `1.5.27` or newer.
+- Routes peer tool calls through `AcpPermissionHandler` while keeping auto-approval limited to `change_title`, `session_job`, and `skill_lookup`. Remaining Codex-parity gaps (`session_waiting`, `link_pr`, `display_*`, `search_peers`) are tracked in upstream issue `#3024`.
 
 ## What's New in 0.37.3-youngfine.1
 
